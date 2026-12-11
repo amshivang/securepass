@@ -10,16 +10,16 @@
   ### Minimalist Zero-Knowledge Windows Credential Manager & Cryptographic Analyzer
 
   <p>
-    <em>A privacy-first, client-side zero-knowledge password vault, RFC 6238 TOTP two-factor authenticator, and cryptographic security analyzer engineered natively for Windows with zero external dependencies.</em>
+    <em>A privacy-first, client-side zero-knowledge password vault, RFC 6238 TOTP two-factor authenticator with offline QR import, and cryptographic security analyzer engineered natively for Windows.</em>
   </p>
 
   <p>
     <a href="https://github.com/amshivang/securepass/releases"><img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white" alt="Platform"/></a>
-    <a href="https://electronjs.org"><img src="https://img.shields.io/badge/Electron-34%2B-47848F?style=for-the-badge&logo=electron&logoColor=white" alt="Electron"/></a>
+    <a href="https://electronjs.org"><img src="https://img.shields.io/badge/Electron-44%2B-47848F?style=for-the-badge&logo=electron&logoColor=white" alt="Electron"/></a>
     <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js"/></a>
     <a href="#"><img src="https://img.shields.io/badge/Cryptography-AES--256--GCM-7C3AED?style=for-the-badge&logo=shield&logoColor=white" alt="Cryptography"/></a>
     <a href="#"><img src="https://img.shields.io/badge/Security-100%25%20Zero--Knowledge-059669?style=for-the-badge&logo=shield&logoColor=white" alt="Zero-Knowledge"/></a>
-    <a href="https://github.com/amshivang/securepass/releases/latest"><img src="https://img.shields.io/badge/Release-v1.2.1-0284C7?style=for-the-badge&logo=github&logoColor=white" alt="Release"/></a>
+    <a href="https://github.com/amshivang/securepass/releases/latest"><img src="https://img.shields.io/badge/Release-v1.3.0-0284C7?style=for-the-badge&logo=github&logoColor=white" alt="Release"/></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-EAB308?style=for-the-badge" alt="License: MIT"/></a>
   </p>
 
@@ -164,11 +164,12 @@ SecurePass adopts a decoupled **Two-Tier Desktop Architecture** utilizing Electr
 - **Non-Destructive:** Never overwrites fields that already contain user input.
 - **Ephemeral Sandbox:** Disables popups, webviews, and persistent cookies. The window automatically terminates when the main vault locks, the system suspends, or SecurePass exits.
 
-### 4. Native RFC 6238 TOTP 2FA Authenticator
+### 4. Native RFC 6238 TOTP 2FA Authenticator & QR Code Import
 - **Built-in Authenticator:** Store 2FA secrets directly within credentials without relying on an external phone app.
-- **RFC 4648 Base32 Decoding:** Tolerates spaces, hyphens, padding `=`, and lowercase characters from QR seed URLs.
-- **Dynamic HMAC-SHA1 Truncation:** Computes exact 6-digit rolling codes with live 30-second circular countdown indicators.
-- **One-Click Quick Copy:** Copy rolling 2FA codes directly to clipboard with visual feedback.
+- **One-Click QR Paste & Image Import:** Use the inline clipboard (**Paste QR**) or **+** (**Choose QR Image**) buttons in the 2FA secret input box (or press `Ctrl+V`) to decode copied screenshots or saved QR images locally offline via `jsqr`. Extracts strictly the Base32 `secret=` from `otpauth://totp/...` URIs into the 2FA box and rejects invalid/non-2FA images cleanly (`Invalid image`) without altering existing fields.
+- **RFC 4648 Base32 Decoding:** Tolerates spaces, hyphens, padding `=`, and lowercase characters.
+- **Dynamic HMAC-SHA1 Truncation:** Computes exact 6-digit rolling codes with live 30-second countdown indicators.
+- **One-Click Quick Copy:** Copy rolling 2FA codes directly to clipboard with automatic 30-second clipboard clear.
 
 ### 5. Real-Time Password Analyzer & Generator
 - **Shannon Entropy Calculation ($H(X)$):** Evaluates character frequency probabilities to measure true mathematical randomness and information density.
@@ -306,6 +307,7 @@ securepass/
 │   ├── renderer.js         # UI controller, state management, search, and interactions
 │   ├── style.css           # Pure-black UI stylesheet, responsive modal layouts, scrollbars
 │   ├── analyzer-engine.js  # Shannon entropy, crack time, scoring mathematical engine
+│   ├── totp-qr.js          # Offline 2FA QR canvas decoder & otpauth:// secret extractor
 │   ├── login.html          # Open & Fill floating toolbar UI
 │   ├── login.js            # Open & Fill toolbar controller
 │   └── login.css           # Open & Fill toolbar styles
@@ -314,12 +316,14 @@ securepass/
 │   ├── hardening.test.js    # Vault hardening, iteration migration, and memory tests
 │   ├── analyzer.test.js     # Shannon entropy and brute-force crack time tests
 │   ├── totp.test.js         # RFC 6238 standard test vectors and Base32 decoding tests
+│   ├── totp-qr.test.js      # Offline QR URI parsing and invalid image decoder tests
+│   ├── autofill-unit.test.js # Autofill DOM helper & URL safety unit tests
 │   └── autofill.test.js     # Electron headless form-filling integration tests
 ├── package.json            # Scripts, build configurations, and metadata
 └── LICENSE                 # MIT License
 ```
 
-> **Zero External Runtime Dependencies:** SecurePass utilizes Node.js standard libraries (`crypto`, `fs`, `path`, `url`) exclusively for all cryptographic and backend operations.
+> **Minimal Dependency Footprint:** SecurePass uses Node.js standard libraries (`crypto`, `fs`, `path`, `url`) exclusively for all cryptography and backend operations, plus [`jsqr`](https://github.com/cozmo/jsQR) (0 transitive dependencies) for offline local QR decoding.
 
 ---
 
@@ -357,11 +361,11 @@ npm test
 Expected test execution output:
 
 ```text
-> securepass-desktop@1.2.1 test
-> npm run check && node tests/crypto-vault.test.js && node tests/hardening.test.js && node tests/analyzer.test.js && node tests/totp.test.js
+> securepass-desktop@1.3.0 test
+> npm run check && node tests/crypto-vault.test.js && node tests/hardening.test.js && node tests/analyzer.test.js && node tests/totp.test.js && node tests/autofill-unit.test.js && node tests/totp-qr.test.js
 
-> securepass-desktop@1.2.1 check
-> node -c crypto-vault.js && node -c main.js && node -c preload.js && node -c autofill.js && node -c login-browser.js && node -c login-preload.js && node -c renderer/analyzer-engine.js && node -c renderer/renderer.js && node -c renderer/login.js
+> securepass-desktop@1.3.0 check
+> node -c crypto-vault.js && node -c main.js && node -c preload.js && node -c autofill.js && node -c login-browser.js && node -c login-preload.js && node -c renderer/analyzer-engine.js && node -c renderer/totp-qr.js && node -c renderer/renderer.js && node -c renderer/login.js
 
 ✓ All CryptoVault tests passed.
 ✓ All vault hardening tests passed.
@@ -375,6 +379,9 @@ Testing RFC 6238 TOTP Engine & Base32 Decoder...
   3. Testing Base32 decoding and error handling...
   4. Testing CryptoVault TOTP methods and vault item storage...
 ✓ All TOTP and Base32 unit tests passed successfully.
+✓ All autofill unit tests passed.
+Testing TOTP QR URI Parser & Image Decoder...
+✓ All TOTP QR URI and decoder tests passed.
 ```
 
 To run the headless browser autofill integration tests on Linux:
@@ -399,7 +406,7 @@ Outputs unpacked binaries to `dist/win-unpacked/SecurePass.exe`.
 ```bash
 npm run dist:win
 ```
-Generates `dist/SecurePass-Setup-1.2.1.exe`.
+Generates `dist/SecurePass-Setup-1.3.0.exe`.
 
 ---
 
@@ -427,8 +434,8 @@ SecurePass stores the encrypted vault file strictly on your local machine:
 
 When discussing SecurePass in systems engineering and software architecture reviews:
 
-1. **Why Electron with zero runtime dependencies?**  
-   *Using third-party npm packages for cryptography (like crypto-js or bcrypt) introduces supply-chain risks and performance overhead. SecurePass relies solely on Node.js's native OpenSSL bindings, maximizing cryptographic speed and minimizing the attack surface.*
+1. **Why native Node.js cryptography with minimal dependencies?**  
+   *Using third-party npm packages for cryptography (like crypto-js or bcrypt) introduces supply-chain risks and performance overhead. SecurePass relies exclusively on Node.js's native OpenSSL bindings for encryption/TOTP and limits runtime dependencies to `jsqr` (zero transitive dependencies) for offline QR decoding.*
 
 2. **Why AES-256-GCM over AES-256-CBC?**  
    *CBC requires padding and a separate MAC (like HMAC-SHA256) under an Encrypt-then-MAC scheme to protect against padding-oracle and bit-flipping attacks. AES-GCM provides built-in authenticated encryption (AEAD) in a single primitive with an authentication tag.*

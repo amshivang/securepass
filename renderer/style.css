@@ -413,6 +413,43 @@ body.app-body {
   color: var(--text);
 }
 
+.totp-secret-input {
+  padding-right: 76px;
+}
+
+.input-inline-actions {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.input-action-btn {
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  border-radius: var(--radius-sm);
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.input-action-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.input-action-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
 /* 2. VAULT VIEW */
 .vault-toolbar {
   display: flex;

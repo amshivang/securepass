@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('securePassAPI', {
   vaultGenerateTOTP: (secret) => ipcRenderer.invoke('vault:generate-totp', secret),
   openLoginAndFill: (itemId) => ipcRenderer.invoke('app:open-login-and-fill', itemId),
   clearSensitiveClipboard: () => ipcRenderer.invoke('app:clear-sensitive-clipboard'),
+  readClipboardImage: () => ipcRenderer.invoke('app:read-clipboard-image'),
   getAutoLock: () => ipcRenderer.invoke('app:get-auto-lock'),
   setAutoLock: (minutes) => ipcRenderer.invoke('app:set-auto-lock', minutes),
   copyToClipboard: (text, isSensitive = false) => ipcRenderer.invoke('app:copy-clipboard', text, isSensitive),

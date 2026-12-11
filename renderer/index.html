@@ -503,7 +503,24 @@
 
         <div class="form-group" id="itemTotpGroup">
           <label for="itemTotp">2FA / Authenticator Secret (Optional Base32)</label>
-          <input type="text" id="itemTotp" class="text-input" placeholder="e.g. JBSWY3DPEHPK3PXP" autocomplete="off" />
+          <div class="input-group">
+            <input type="text" id="itemTotp" class="text-input totp-secret-input" placeholder="e.g. JBSWY3DPEHPK3PXP" autocomplete="off" />
+            <div class="input-inline-actions">
+              <button type="button" id="pasteTotpQrBtn" class="input-action-btn" title="Paste 2FA QR image from clipboard" aria-label="Paste 2FA QR image from clipboard">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+                  <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
+                </svg>
+              </button>
+              <button type="button" id="addTotpQrFileBtn" class="input-action-btn" title="Choose 2FA QR image from device" aria-label="Choose 2FA QR image from device">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="5" x2="12" y2="19"/>
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                </svg>
+              </button>
+            </div>
+            <input type="file" id="itemTotpQrFileInput" accept="image/*" style="display: none;" />
+          </div>
         </div>
 
         <div class="form-group">
@@ -732,6 +749,8 @@
   <!-- Toast Notification -->
   <div id="appToast" class="toast" style="display: none;" role="status" aria-live="polite"></div>
 
+  <script src="../node_modules/jsqr/dist/jsQR.js"></script>
+  <script src="totp-qr.js"></script>
   <script src="analyzer-engine.js"></script>
   <script src="renderer.js"></script>
 </body>

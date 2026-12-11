@@ -80,6 +80,9 @@ const itemUsername = document.getElementById('itemUsername');
 const itemPassword = document.getElementById('itemPassword');
 const itemUrl = document.getElementById('itemUrl');
 const itemTotp = document.getElementById('itemTotp');
+const pasteTotpQrBtn = document.getElementById('pasteTotpQrBtn');
+const addTotpQrFileBtn = document.getElementById('addTotpQrFileBtn');
+const itemTotpQrFileInput = document.getElementById('itemTotpQrFileInput');
 const itemNotes = document.getElementById('itemNotes');
 const customFieldsContainer = document.getElementById('customFieldsContainer');
 const addCustomFieldBtn = document.getElementById('addCustomFieldBtn');
@@ -1273,7 +1276,98 @@ function closeItemModal() {
   itemPassword.type = 'password';
   if (modalEyeOpen) modalEyeOpen.style.display = 'block';
   if (modalEyeClosed) modalEyeClosed.style.display = 'none';
+  if (itemTotpQrFileInput) itemTotpQrFileInput.value = '';
   renderCustomFields([]);
+}
+
+function setTotpQrButtonsBusy(isBusy) {
+  if (pasteTotpQrBtn) pasteTotpQrBtn.disabled = isBusy;
+  if (addTotpQrFileBtn) addTotpQrFileBtn.disabled = isBusy;
+}
+
+async function applyDecodedTotpSecret(secret) {
+  if (!secret) {
+    showToast('Invalid image');
+    return false;
+  }
+  const totpCheck = await window.securePassAPI.vaultGenerateTOTP(secret);
+  if (!totpCheck || !totpCheck.code) {
+    showToast('Invalid image');
+    return false;
+  }
+  if (itemTotp) itemTotp.value = secret;
+  showToast('2FA secret extracted from QR code.');
+  return true;
+}
+
+async function applyQrBlobToTotpField(blob) {
+  setTotpQrButtonsBusy(true);
+  try {
+    const secret = await decodeTotpSecretFromBlob(blob);
+    return await applyDecodedTotpSecret(secret);
+  } catch (_err) {
+    showToast('Invalid image');
+    return false;
+  } finally {
+    setTotpQrButtonsBusy(false);
+  }
+}
+
+if (pasteTotpQrBtn) {
+  pasteTotpQrBtn.addEventListener('click', async () => {
+    setTotpQrButtonsBusy(true);
+    try {
+      const res = await window.securePassAPI.readClipboardImage();
+      if (!res || res.error || !res.buffer || res.buffer.byteLength === 0) {
+        showToast('Invalid image');
+        return;
+      }
+      const blob = new Blob([res.buffer], { type: res.mimeType || 'image/png' });
+      await applyQrBlobToTotpField(blob);
+    } catch (_err) {
+      showToast('Invalid image');
+    } finally {
+      setTotpQrButtonsBusy(false);
+    }
+  });
+}
+
+if (addTotpQrFileBtn && itemTotpQrFileInput) {
+  addTotpQrFileBtn.addEventListener('click', () => {
+    itemTotpQrFileInput.click();
+  });
+
+  itemTotpQrFileInput.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    try {
+      await applyQrBlobToTotpField(file);
+    } finally {
+      itemTotpQrFileInput.value = '';
+    }
+  });
+}
+
+if (itemTotp) {
+  itemTotp.addEventListener('paste', async (e) => {
+    const clipboardData = e.clipboardData;
+    if (!clipboardData) return;
+
+    const items = clipboardData.items ? Array.from(clipboardData.items) : [];
+    const imageItem = items.find(entry => entry.type && entry.type.startsWith('image/'));
+    if (imageItem) {
+      e.preventDefault();
+      const file = imageItem.getAsFile();
+      await applyQrBlobToTotpField(file);
+      return;
+    }
+
+    const pastedText = clipboardData.getData('text');
+    if (pastedText && /^\s*otpauth(?:-migration)?:\/\//i.test(pastedText)) {
+      e.preventDefault();
+      await applyDecodedTotpSecret(extractTotpSecret(pastedText));
+    }
+  });
 }
 
 addItemBtn.addEventListener('click', () => openItemModal());
