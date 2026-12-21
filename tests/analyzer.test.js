@@ -1,8 +1,16 @@
 const assert = require('assert');
 const {
+  STRENGTH_THRESHOLDS,
   calculateShannonEntropy,
   evaluatePasswordScore,
-  estimateCrackTime
+  getPasswordTier,
+  estimateCrackTime,
+  isCommonPassword,
+  getPasswordAdvice,
+  analyzePasswordDetails,
+  generateConfigurablePassword,
+  summarizeVaultSecurity,
+  parseHibpRangeResponse
 } = require('../renderer/analyzer-engine');
 
 // =============================================================
@@ -128,5 +136,80 @@ assert.strictEqual(
   'Trillions of years',
   `Complex 20-char password should return 'Trillions of years', got ${estimateCrackTime(complex20)}`
 );
+
+// =============================================================
+// Test Suite: Deepened Analyzer Helpers, Generator, Dashboard & HIBP
+// =============================================================
+console.log('Testing analyzer helpers, generator, dashboard summary & HIBP...');
+
+assert.deepStrictEqual(STRENGTH_THRESHOLDS, { medium: 6, strong: 11 });
+assert.strictEqual(getPasswordTier(0), 'weak');
+assert.strictEqual(getPasswordTier(5), 'weak');
+assert.strictEqual(getPasswordTier(6), 'medium');
+assert.strictEqual(getPasswordTier(10), 'medium');
+assert.strictEqual(getPasswordTier(11), 'strong');
+assert.strictEqual(getPasswordTier(15), 'strong');
+
+assert.strictEqual(isCommonPassword('Password'), true);
+assert.strictEqual(isCommonPassword('aaaaaaaa'), true);
+assert.strictEqual(isCommonPassword('K8#mQ9$vL2!xP5@zW1'), false);
+
+assert.strictEqual(getPasswordAdvice('abc').length, 4);
+assert.deepStrictEqual(getPasswordAdvice('K8#mQ9$vL2!xP5@zW1'), []);
+
+assert.strictEqual(analyzePasswordDetails(''), null);
+const commonDetails = analyzePasswordDetails('password');
+assert.strictEqual(commonDetails.isCommon, true);
+assert.strictEqual(commonDetails.tier, 'weak');
+assert.strictEqual(commonDetails.label, 'Weak');
+assert.deepStrictEqual(commonDetails.advice, []);
+
+const strongDetails = analyzePasswordDetails('K8#mQ9$vL2!xP5@zW1');
+assert.strictEqual(strongDetails.isCommon, false);
+assert.strictEqual(strongDetails.tier, 'strong');
+assert.strictEqual(strongDetails.label, 'Strong');
+assert.strictEqual(strongDetails.score, 15);
+assert.strictEqual(strongDetails.pct, 100);
+
+// Deterministic RNG verifies generator contract, bounds, and ambiguity exclusion
+let seq = 0;
+const deterministicRng = () => (seq++ * 2654435761) >>> 0;
+const generated = generateConfigurablePassword({
+  length: 20,
+  upper: true,
+  lower: true,
+  digits: true,
+  symbols: true,
+  avoidAmbiguous: true
+}, deterministicRng);
+assert.strictEqual(generated.length, 20);
+assert.strictEqual(/[IOlo01]/.test(generated), false, 'avoidAmbiguous must exclude I, O, l, o, 0, 1');
+assert.ok(/[A-Z]/.test(generated) && /[a-z]/.test(generated) && /[0-9]/.test(generated) && /[^a-zA-Z0-9]/.test(generated));
+
+const fallbackGenerated = generateConfigurablePassword({
+  length: 4, // clamped to 8
+  upper: false,
+  lower: false,
+  digits: false,
+  symbols: false
+}, deterministicRng);
+assert.strictEqual(fallbackGenerated.length, 8, 'Length below 8 must clamp to 8');
+
+// Dashboard security summary aligns with unified tier === 'weak' (< 6 or common)
+const summary = summarizeVaultSecurity([
+  { category: 'Logins', password: 'abc' },                  // weak (score 1)
+  { category: 'Logins', password: 'password' },             // weak (common)
+  { category: 'Logins', password: 'abcdefghijkl' },         // medium (score 6, NOT weak)
+  { category: 'Logins', password: 'K8#mQ9$vL2!xP5@zW1' },   // strong, reused
+  { category: 'Cards', password: 'K8#mQ9$vL2!xP5@zW1' },    // strong, reused
+  { category: 'Secure Notes', password: 'abc' }             // excluded from credential checks
+]);
+assert.deepStrictEqual(summary, { total: 6, weak: 2, reused: 2 });
+
+// HIBP range parser
+const hibpBody = '0018A45C4D1DEF81644B54AB7F969B88D65:1\r\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:3861493\r\n';
+assert.strictEqual(parseHibpRangeResponse(hibpBody, '1e4c9b93f3f0682250b6cf8331b7ee68fd8'), 3861493);
+assert.strictEqual(parseHibpRangeResponse(hibpBody, 'DEADBEEF'), 0);
+assert.strictEqual(parseHibpRangeResponse('', '1E4C9B93'), 0);
 
 console.log('✓ All Password Analyzer unit tests passed.');

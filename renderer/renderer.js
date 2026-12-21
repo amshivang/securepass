@@ -5,13 +5,22 @@
  * Applying Anthropic Frontend Design & UI/UX principles with Ponytail minimal vanilla architecture.
  */
 
+// Shared Rules from shared-rules.js (UMD)
+const {
+  AUTO_LOCK_VALUES,
+  DEFAULT_AUTO_LOCK_MINUTES,
+  getSafeWebUrl,
+  getSafeHttpsUrl,
+  classifyBackupPayload
+} = window.SecurePassRules;
+
 // Application State
 const state = {
   isSetupMode: false,
   items: [],
   activeCategory: 'All',
   searchQuery: '',
-  autoLockMinutes: 15,
+  autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES,
   clipboardCountdownTimer: null,
   clipboardExpiresAt: 0,
   activeDetailItem: null,
@@ -233,15 +242,36 @@ function showToast(message) {
 // -------------------------------------------------------------
 // Clipboard Security Indicator & Immediate Flush
 // -------------------------------------------------------------
-async function copySensitiveWithTracker(text, toastMsg = 'Password copied! (Auto-clears in 30s)') {
-  if (!text) return;
-  await window.securePassAPI.copyToClipboard(text, true);
+async function copyTextWithFeedback(text, isSensitive, toastMsg) {
+  if (!text) return false;
+  const res = await window.securePassAPI.copyToClipboard(text, isSensitive);
+  if (res && res.error) {
+    showToast(res.error);
+    return false;
+  }
+  if (isSensitive && res && typeof res.expiresAt === 'number') {
+    applyClipboardExpiry(res.expiresAt);
+  } else if (!isSensitive) {
+    applyClipboardExpiry(0);
+  }
   showToast(toastMsg);
+  return true;
+}
 
-  state.clipboardExpiresAt = Date.now() + 30000;
+function applyClipboardExpiry(expiresAt) {
+  const nextExpiry = Number.isFinite(expiresAt) ? expiresAt : 0;
+  if (nextExpiry <= Date.now()) {
+    state.clipboardExpiresAt = 0;
+    if (clipboardStatus) clipboardStatus.style.display = 'none';
+    if (state.clipboardCountdownTimer) {
+      clearInterval(state.clipboardCountdownTimer);
+      state.clipboardCountdownTimer = null;
+    }
+    return;
+  }
+  state.clipboardExpiresAt = nextExpiry;
   if (clipboardStatus) clipboardStatus.style.display = 'flex';
   updateClipboardCountdownDisplay();
-
   if (state.clipboardCountdownTimer) clearInterval(state.clipboardCountdownTimer);
   state.clipboardCountdownTimer = setInterval(updateClipboardCountdownDisplay, 1000);
 }
@@ -249,11 +279,7 @@ async function copySensitiveWithTracker(text, toastMsg = 'Password copied! (Auto
 function updateClipboardCountdownDisplay() {
   const remainingMs = state.clipboardExpiresAt - Date.now();
   if (remainingMs <= 0) {
-    if (clipboardStatus) clipboardStatus.style.display = 'none';
-    if (state.clipboardCountdownTimer) {
-      clearInterval(state.clipboardCountdownTimer);
-      state.clipboardCountdownTimer = null;
-    }
+    applyClipboardExpiry(0);
     return;
   }
   const secs = Math.ceil(remainingMs / 1000);
@@ -264,13 +290,12 @@ function updateClipboardCountdownDisplay() {
 
 if (clearClipboardNowBtn) {
   clearClipboardNowBtn.addEventListener('click', async () => {
-    await window.securePassAPI.clearSensitiveClipboard();
-    state.clipboardExpiresAt = 0;
-    if (clipboardStatus) clipboardStatus.style.display = 'none';
-    if (state.clipboardCountdownTimer) {
-      clearInterval(state.clipboardCountdownTimer);
-      state.clipboardCountdownTimer = null;
+    const res = await window.securePassAPI.clearSensitiveClipboard();
+    if (res && res.error) {
+      showToast(res.error);
+      return;
     }
+    applyClipboardExpiry(0);
     showToast('Clipboard cleared.');
   });
 }
@@ -280,10 +305,26 @@ if (clearClipboardNowBtn) {
 // -------------------------------------------------------------
 async function initApp() {
   const autoLock = await window.securePassAPI.getAutoLock();
-  state.autoLockMinutes = [0, 1, 5, 15, 30, 60].includes(autoLock.minutes) ? autoLock.minutes : 15;
+  state.autoLockMinutes = autoLock && !autoLock.error && AUTO_LOCK_VALUES.includes(autoLock.minutes)
+    ? autoLock.minutes
+    : DEFAULT_AUTO_LOCK_MINUTES;
   if (autoLockSelect) {
     autoLockSelect.value = String(state.autoLockMinutes);
   }
+
+  let lastActivitySentAt = 0;
+  const reportActivity = () => {
+    if (navTabs.style.display === 'none' || !document.hasFocus()) return;
+    const now = Date.now();
+    if (now - lastActivitySentAt < 2000) return;
+    lastActivitySentAt = now;
+    if (window.securePassAPI && window.securePassAPI.notifyActivity) {
+      window.securePassAPI.notifyActivity();
+    }
+  };
+  ['pointerdown', 'keydown', 'wheel', 'input', 'mousemove'].forEach(evt => {
+    window.addEventListener(evt, reportActivity, { passive: true, capture: true });
+  });
 
   if (window.securePassAPI && window.securePassAPI.onVaultLocked) {
     window.securePassAPI.onVaultLocked(reason => {
@@ -291,8 +332,14 @@ async function initApp() {
         const msg = reason === 'inactivity'
           ? 'Vault locked due to inactivity.'
           : 'Vault locked due to system lock/sleep.';
-        lockVault(msg);
+        lockVault(msg, true);
       }
+    });
+  }
+
+  if (window.securePassAPI && window.securePassAPI.onClipboardState) {
+    window.securePassAPI.onClipboardState(payload => {
+      applyClipboardExpiry(payload && payload.expiresAt);
     });
   }
 
@@ -373,14 +420,7 @@ function hideAuthError() {
   authErrorBanner.style.display = 'none';
 }
 
-toggleAuthEye.addEventListener('click', () => {
-  const isPass = masterPasswordInput.type === 'password';
-  masterPasswordInput.type = isPass ? 'text' : 'password';
-  authEyeOpen.style.display = isPass ? 'none' : 'block';
-  authEyeClosed.style.display = isPass ? 'block' : 'none';
-});
-
-// Setup Eye toggles for settings form
+// Setup Eye toggles across auth, modals, analyzer, and settings forms
 function setupPasswordEyeToggle(toggleBtn, inputEl, openSvg, closedSvg) {
   if (!toggleBtn || !inputEl) return;
   toggleBtn.addEventListener('click', () => {
@@ -390,6 +430,10 @@ function setupPasswordEyeToggle(toggleBtn, inputEl, openSvg, closedSvg) {
     if (closedSvg) closedSvg.style.display = isPass ? 'block' : 'none';
   });
 }
+setupPasswordEyeToggle(toggleAuthEye, masterPasswordInput, authEyeOpen, authEyeClosed);
+setupPasswordEyeToggle(toggleModalPasswordEye, itemPassword, modalEyeOpen, modalEyeClosed);
+setupPasswordEyeToggle(toggleAnalyzerEye, analyzerPasswordInput, analyzerEyeOpen, analyzerEyeClosed);
+setupPasswordEyeToggle(toggleBackupPasswordEye, backupPasswordInput, backupEyeOpen, backupEyeClosed);
 setupPasswordEyeToggle(toggleCurrentEye, currentMasterPassword, currentEyeOpen, currentEyeClosed);
 setupPasswordEyeToggle(toggleNewEye, newMasterPassword, newEyeOpen, newEyeClosed);
 setupPasswordEyeToggle(toggleConfirmEye, confirmNewMasterPassword, confirmEyeOpen, confirmEyeClosed);
@@ -441,20 +485,35 @@ async function onVaultUnlocked() {
   showToast('Vault unlocked securely.');
 }
 
-async function lockVault(lockMessage = 'Vault locked.') {
-  await window.securePassAPI.vaultLock();
+async function lockVault(lockMessage = 'Vault locked.', skipMainLock = false) {
+  if (!skipMainLock) {
+    await window.securePassAPI.vaultLock();
+  }
   state.items = [];
   itemsList.innerHTML = '';
+  state.searchQuery = '';
+  if (vaultSearchInput) vaultSearchInput.value = '';
+  if (clearSearchBtn) clearSearchBtn.style.display = 'none';
+  state.activeCategory = 'All';
+  if (categoryFilter) {
+    categoryFilter.querySelectorAll('.pill-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.cat === 'All');
+    });
+  }
   closeAllModals();
   navTabs.style.display = 'none';
   lockVaultBtn.style.display = 'none';
-  if (clipboardStatus) clipboardStatus.style.display = 'none';
+  applyClipboardExpiry(0);
   vaultView.style.display = 'none';
   analyzerView.style.display = 'none';
   settingsView.style.display = 'none';
   authView.style.display = 'flex';
   masterPasswordInput.value = '';
+  masterPasswordInput.type = 'password';
+  if (authEyeOpen) authEyeOpen.style.display = 'block';
+  if (authEyeClosed) authEyeClosed.style.display = 'none';
   confirmPasswordInput.value = '';
+  hideAuthError();
   if (analyzerPasswordInput) {
     analyzerPasswordInput.value = '';
     analyzePassword('');
@@ -462,6 +521,7 @@ async function lockVault(lockMessage = 'Vault locked.') {
   if (changePasswordForm) changePasswordForm.reset();
   state.isSetupMode = false;
   authTitle.textContent = 'Unlock Your Vault';
+  authSubtitle.textContent = 'Zero-knowledge AES-256-GCM encryption. Enter your master password to unlock.';
   confirmPasswordGroup.style.display = 'none';
   if (resetVaultContainer) resetVaultContainer.style.display = 'block';
   authSubmitBtn.querySelector('span').textContent = 'Unlock Vault';
@@ -571,12 +631,8 @@ function updateCategoryCounts() {
 }
 
 function updateSecurityDashboard() {
-  const credentials = state.items.filter(item => item.category !== 'Secure Notes' && item.password);
-  const weak = credentials.filter(item => evaluatePasswordScore(item.password) < 9).length;
-  const counts = new Map();
-  for (const item of credentials) counts.set(item.password, (counts.get(item.password) || 0) + 1);
-  const reused = credentials.filter(item => counts.get(item.password) > 1).length;
-  if (dashboardTotal) dashboardTotal.textContent = state.items.length;
+  const { total, weak, reused } = summarizeVaultSecurity(state.items);
+  if (dashboardTotal) dashboardTotal.textContent = total;
   if (dashboardWeak) dashboardWeak.textContent = weak;
   if (dashboardReused) dashboardReused.textContent = reused;
 }
@@ -609,7 +665,7 @@ function renderVaultItems() {
     if (filteredEmptyState) {
       filteredEmptyState.style.display = 'flex';
       if (filterEmptyTitle) {
-        filterEmptyTitle.textContent = query ? `No items found for "${escapeHtml(state.searchQuery)}"` : `No items in category "${escapeHtml(state.activeCategory)}"`;
+        filterEmptyTitle.textContent = query ? `No items found for "${state.searchQuery}"` : `No items in category "${state.activeCategory}"`;
       }
     }
     itemsList.style.display = 'none';
@@ -620,12 +676,6 @@ function renderVaultItems() {
   if (filteredEmptyState) filteredEmptyState.style.display = 'none';
   itemsList.style.display = 'grid';
 
-  const categoryIcons = {
-    'Logins': `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-    'Cards': `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>`,
-    'Secure Notes': `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
-  };
-
   filtered.forEach(item => {
     const card = document.createElement('div');
     card.className = 'vault-card';
@@ -633,7 +683,7 @@ function renderVaultItems() {
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', `View details for ${escapeHtml(item.title)}`);
 
-    const iconSvg = categoryIcons[item.category] || categoryIcons['Logins'];
+    const iconSvg = getCategoryIconSvg(item.category, 18);
     const safeId = escapeHtml(item.id);
 
     // Specific detail layout depending on category
@@ -666,7 +716,7 @@ function renderVaultItems() {
             </div>
           ` : ''}
           ${item.totpSecret ? `
-            <div class="totp-card-row" data-totp-id="${safeId}" data-totp-secret="${escapeHtml(item.totpSecret)}">
+            <div class="totp-card-row" data-totp-id="${safeId}">
               <div class="totp-left">
                 <div class="totp-badge">2FA</div>
                 <div class="totp-digits" id="totp-code-${safeId}">------</div>
@@ -758,47 +808,55 @@ function renderVaultItems() {
 async function updateActiveTOTPCodes() {
   if (vaultView.style.display === 'none') return;
   const totpRows = document.querySelectorAll('.totp-card-row');
+  const detailOpen = Boolean(
+    itemDetailModal &&
+    itemDetailModal.style.display === 'flex' &&
+    state.activeDetailItem &&
+    state.activeDetailItem.totpSecret
+  );
+  const detailId = detailOpen ? state.activeDetailItem.id : null;
 
-  // Also update detail modal TOTP if open
-  if (itemDetailModal && itemDetailModal.style.display === 'flex' && state.activeDetailItem && state.activeDetailItem.totpSecret) {
-    try {
-      const res = await window.securePassAPI.vaultGenerateTOTP(state.activeDetailItem.totpSecret);
-      if (res && res.code) {
-        if (detailTotpCode) detailTotpCode.textContent = `${res.code.slice(0, 3)} ${res.code.slice(3)}`;
-        if (detailTotpCountdown) detailTotpCountdown.textContent = `${res.remainingSeconds}s`;
-      }
-    } catch (_e) {}
+  const uniqueTargets = new Map();
+  if (detailOpen && detailId) {
+    uniqueTargets.set(detailId, state.activeDetailItem.totpSecret);
   }
-
-  if (totpRows.length === 0) return;
-
-  await Promise.all(Array.from(totpRows).map(async (row) => {
+  for (const row of totpRows) {
     const id = row.dataset.totpId;
-    const secret = row.dataset.totpSecret;
-    if (!secret) return;
+    if (!id || uniqueTargets.has(id)) continue;
+    const item = state.items.find(entry => entry.id === id);
+    if (item && item.totpSecret) uniqueTargets.set(id, item.totpSecret);
+  }
+  if (uniqueTargets.size === 0) return;
 
+  const applyTotpResult = (codeEl, timerEl, res) => {
+    if (!codeEl || !timerEl) return;
+    if (res && res.code) {
+      codeEl.textContent = `${res.code.slice(0, 3)} ${res.code.slice(3)}`;
+      timerEl.textContent = `${res.remainingSeconds}s`;
+      timerEl.style.color = res.remainingSeconds <= 5 ? 'var(--weak)' : 'var(--text-dim)';
+    } else if (res && res.error) {
+      codeEl.textContent = 'Invalid Key';
+      timerEl.textContent = '!';
+      timerEl.style.color = 'var(--weak)';
+    }
+  };
+
+  await Promise.all(Array.from(uniqueTargets.entries()).map(async ([id, secret]) => {
     const codeEl = document.getElementById(`totp-code-${id}`);
     const timerEl = document.getElementById(`totp-countdown-${id}`);
-    if (!codeEl || !timerEl) return;
-
     try {
       const res = await window.securePassAPI.vaultGenerateTOTP(secret);
-      if (res && res.code) {
-        codeEl.textContent = `${res.code.slice(0, 3)} ${res.code.slice(3)}`;
-        timerEl.textContent = `${res.remainingSeconds}s`;
-        if (res.remainingSeconds <= 5) {
-          timerEl.style.color = 'var(--weak)';
-        } else {
-          timerEl.style.color = 'var(--text-dim)';
-        }
-      } else if (res && res.error) {
-        codeEl.textContent = 'Invalid Key';
-        timerEl.textContent = '!';
-        timerEl.style.color = 'var(--weak)';
+      applyTotpResult(codeEl, timerEl, res);
+      if (detailOpen && detailId === id) {
+        applyTotpResult(detailTotpCode, detailTotpCountdown, res);
       }
     } catch (_err) {
-      codeEl.textContent = 'Error';
-      timerEl.textContent = '--';
+      if (codeEl) codeEl.textContent = 'Error';
+      if (timerEl) timerEl.textContent = '--';
+      if (detailOpen && detailId === id) {
+        if (detailTotpCode) detailTotpCode.textContent = 'Error';
+        if (detailTotpCountdown) detailTotpCountdown.textContent = '--';
+      }
     }
   }));
 }
@@ -853,8 +911,7 @@ itemsList.addEventListener('click', async (e) => {
   if (copyUserBtn) {
     e.stopPropagation();
     const user = copyUserBtn.dataset.username;
-    await window.securePassAPI.copyToClipboard(user, false);
-    showToast('Username copied!');
+    await copyTextWithFeedback(user, false, 'Username copied!');
     return;
   }
 
@@ -864,7 +921,7 @@ itemsList.addEventListener('click', async (e) => {
     const id = copyPassBtn.dataset.id;
     const item = state.items.find(i => i.id === id);
     if (item && item.password) {
-      await copySensitiveWithTracker(item.password, 'Password copied! (Auto-clears in 30s)');
+      await copyTextWithFeedback(item.password, true, 'Password copied! (Auto-clears in 30s)');
     }
     return;
   }
@@ -894,8 +951,7 @@ itemsList.addEventListener('click', async (e) => {
     const id = copyNotesBtn.dataset.id;
     const item = state.items.find(i => i.id === id);
     if (item && item.notes) {
-      await window.securePassAPI.copyToClipboard(item.notes, false);
-      showToast('Note copied to clipboard!');
+      await copyTextWithFeedback(item.notes, false, 'Note copied to clipboard!');
     }
     return;
   }
@@ -908,7 +964,7 @@ itemsList.addEventListener('click', async (e) => {
     if (item && item.totpSecret) {
       const res = await window.securePassAPI.vaultGenerateTOTP(item.totpSecret);
       if (res && res.code) {
-        await copySensitiveWithTracker(res.code, '2FA code copied! (Auto-clears in 30s)');
+        await copyTextWithFeedback(res.code, true, '2FA code copied! (Auto-clears in 30s)');
       } else if (res && res.error) {
         showToast(`2FA Error: ${res.error}`);
       }
@@ -958,14 +1014,8 @@ function openItemDetailModal(item) {
   state.activeDetailItem = item;
   state.activeDetailPasswordRevealed = false;
 
-  const categoryIcons = {
-    'Logins': `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-    'Cards': `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/></svg>`,
-    'Secure Notes': `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
-  };
-
   if (detailCategoryIcon) {
-    detailCategoryIcon.innerHTML = categoryIcons[item.category] || categoryIcons['Logins'];
+    detailCategoryIcon.innerHTML = getCategoryIconSvg(item.category, 20);
   }
   if (detailItemTitle) detailItemTitle.textContent = item.title;
   if (detailItemCategory) detailItemCategory.textContent = item.category;
@@ -990,11 +1040,11 @@ function openItemDetailModal(item) {
   // Website
   if (item.url) {
     detailWebsiteRow.style.display = 'flex';
-    const safeUrl = getSafeExternalUrl(item.url);
+    const safeUrl = getSafeWebUrl(item.url);
     detailWebsiteLink.href = safeUrl || '#';
     detailWebsiteLink.textContent = item.url;
     if (detailOpenWebsiteBtn) detailOpenWebsiteBtn.disabled = !safeUrl;
-    if (detailAutofillBtn) detailAutofillBtn.disabled = !getSafeAutofillUrl(item.url) || item.category !== 'Logins';
+    if (detailAutofillBtn) detailAutofillBtn.disabled = !getSafeHttpsUrl(item.url) || item.category !== 'Logins';
   } else {
     detailWebsiteRow.style.display = 'none';
     if (detailOpenWebsiteBtn) detailOpenWebsiteBtn.disabled = true;
@@ -1004,7 +1054,6 @@ function openItemDetailModal(item) {
   // TOTP
   if (item.totpSecret) {
     detailTotpRow.style.display = 'flex';
-    updateActiveTOTPCodes();
   } else {
     detailTotpRow.style.display = 'none';
   }
@@ -1033,9 +1082,7 @@ function openItemDetailModal(item) {
         copyBtn.className = 'btn-card-action';
         copyBtn.textContent = 'Copy';
         copyBtn.addEventListener('click', async () => {
-          const res = await window.securePassAPI.copyToClipboard(field.value || '', false);
-          if (res && res.error) showToast(res.error);
-          else showToast(`${field.name} copied!`);
+          await copyTextWithFeedback(field.value || '', false, `${field.name} copied!`);
         });
         box.appendChild(meta);
         box.appendChild(copyBtn);
@@ -1055,6 +1102,7 @@ function openItemDetailModal(item) {
   }
 
   itemDetailModal.style.display = 'flex';
+  if (item.totpSecret) updateActiveTOTPCodes();
 }
 
 function closeItemDetailModal() {
@@ -1080,8 +1128,7 @@ if (detailCloseBtn) detailCloseBtn.addEventListener('click', closeItemDetailModa
 if (detailCopyUserBtn) {
   detailCopyUserBtn.addEventListener('click', async () => {
     if (state.activeDetailItem && state.activeDetailItem.username) {
-      await window.securePassAPI.copyToClipboard(state.activeDetailItem.username, false);
-      showToast('Username copied!');
+      await copyTextWithFeedback(state.activeDetailItem.username, false, 'Username copied!');
     }
   });
 }
@@ -1103,7 +1150,7 @@ if (detailToggleEyeBtn) {
 if (detailCopyPassBtn) {
   detailCopyPassBtn.addEventListener('click', async () => {
     if (state.activeDetailItem && state.activeDetailItem.password) {
-      await copySensitiveWithTracker(state.activeDetailItem.password, 'Password copied! (Auto-clears in 30s)');
+      await copyTextWithFeedback(state.activeDetailItem.password, true, 'Password copied! (Auto-clears in 30s)');
     }
   });
 }
@@ -1111,7 +1158,7 @@ if (detailCopyPassBtn) {
 if (detailOpenWebsiteBtn) {
   detailOpenWebsiteBtn.addEventListener('click', () => {
     if (state.activeDetailItem && state.activeDetailItem.url) {
-      const safeUrl = getSafeExternalUrl(state.activeDetailItem.url);
+      const safeUrl = getSafeWebUrl(state.activeDetailItem.url);
       if (safeUrl) window.open(safeUrl, '_blank');
     }
   });
@@ -1119,7 +1166,7 @@ if (detailOpenWebsiteBtn) {
 
 if (detailAutofillBtn) {
   detailAutofillBtn.addEventListener('click', async () => {
-    if (!state.activeDetailItem || !getSafeAutofillUrl(state.activeDetailItem.url)) return;
+    if (!state.activeDetailItem || !getSafeHttpsUrl(state.activeDetailItem.url)) return;
     const result = await window.securePassAPI.openLoginAndFill(state.activeDetailItem.id);
     if (result && result.error) {
       showToast(`Open & Fill failed: ${result.error}`);
@@ -1132,8 +1179,7 @@ if (detailAutofillBtn) {
 if (detailCopyWebsiteBtn) {
   detailCopyWebsiteBtn.addEventListener('click', async () => {
     if (state.activeDetailItem && state.activeDetailItem.url) {
-      await window.securePassAPI.copyToClipboard(state.activeDetailItem.url, false);
-      showToast('Website URL copied!');
+      await copyTextWithFeedback(state.activeDetailItem.url, false, 'Website URL copied!');
     }
   });
 }
@@ -1143,7 +1189,9 @@ if (detailCopyTotpBtn) {
     if (state.activeDetailItem && state.activeDetailItem.totpSecret) {
       const res = await window.securePassAPI.vaultGenerateTOTP(state.activeDetailItem.totpSecret);
       if (res && res.code) {
-        await copySensitiveWithTracker(res.code, '2FA code copied! (Auto-clears in 30s)');
+        await copyTextWithFeedback(res.code, true, '2FA code copied! (Auto-clears in 30s)');
+      } else if (res && res.error) {
+        showToast(`2FA Error: ${res.error}`);
       }
     }
   });
@@ -1152,8 +1200,7 @@ if (detailCopyTotpBtn) {
 if (detailCopyNotesBtn) {
   detailCopyNotesBtn.addEventListener('click', async () => {
     if (state.activeDetailItem && state.activeDetailItem.notes) {
-      await window.securePassAPI.copyToClipboard(state.activeDetailItem.notes, false);
-      showToast('Notes copied to clipboard!');
+      await copyTextWithFeedback(state.activeDetailItem.notes, false, 'Notes copied to clipboard!');
     }
   });
 }
@@ -1285,26 +1332,10 @@ function setTotpQrButtonsBusy(isBusy) {
   if (addTotpQrFileBtn) addTotpQrFileBtn.disabled = isBusy;
 }
 
-async function applyDecodedTotpSecret(secret) {
-  if (!secret) {
-    showToast('Invalid image');
-    return false;
-  }
-  const totpCheck = await window.securePassAPI.vaultGenerateTOTP(secret);
-  if (!totpCheck || !totpCheck.code) {
-    showToast('Invalid image');
-    return false;
-  }
-  if (itemTotp) itemTotp.value = secret;
-  showToast('2FA secret extracted from QR code.');
-  return true;
-}
-
-async function applyQrBlobToTotpField(blob) {
+async function runWithTotpQrBusy(task) {
   setTotpQrButtonsBusy(true);
   try {
-    const secret = await decodeTotpSecretFromBlob(blob);
-    return await applyDecodedTotpSecret(secret);
+    return await task();
   } catch (_err) {
     showToast('Invalid image');
     return false;
@@ -1313,22 +1344,36 @@ async function applyQrBlobToTotpField(blob) {
   }
 }
 
+function applyTotpImportResult(result, { isTextPaste = false } = {}) {
+  if (result && result.ok) {
+    if (itemTotp) itemTotp.value = result.secret;
+    showToast('2FA secret extracted from QR code.');
+    return true;
+  }
+  if (isTextPaste && result && result.reason === 'not-totp') {
+    showToast('Only TOTP (time-based) 2FA secrets are supported.');
+    return false;
+  }
+  showToast('Invalid image');
+  return false;
+}
+
 if (pasteTotpQrBtn) {
   pasteTotpQrBtn.addEventListener('click', async () => {
-    setTotpQrButtonsBusy(true);
-    try {
+    await runWithTotpQrBusy(async () => {
       const res = await window.securePassAPI.readClipboardImage();
-      if (!res || res.error || !res.buffer || res.buffer.byteLength === 0) {
+      if (res && res.error) {
+        showToast(res.error);
+        return false;
+      }
+      if (!res || !res.buffer || res.buffer.byteLength === 0) {
         showToast('Invalid image');
-        return;
+        return false;
       }
       const blob = new Blob([res.buffer], { type: res.mimeType || 'image/png' });
-      await applyQrBlobToTotpField(blob);
-    } catch (_err) {
-      showToast('Invalid image');
-    } finally {
-      setTotpQrButtonsBusy(false);
-    }
+      const result = await importTotpFromBlob(blob);
+      return applyTotpImportResult(result);
+    });
   });
 }
 
@@ -1341,7 +1386,10 @@ if (addTotpQrFileBtn && itemTotpQrFileInput) {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
     try {
-      await applyQrBlobToTotpField(file);
+      await runWithTotpQrBusy(async () => {
+        const result = await importTotpFromBlob(file);
+        return applyTotpImportResult(result);
+      });
     } finally {
       itemTotpQrFileInput.value = '';
     }
@@ -1358,14 +1406,17 @@ if (itemTotp) {
     if (imageItem) {
       e.preventDefault();
       const file = imageItem.getAsFile();
-      await applyQrBlobToTotpField(file);
+      await runWithTotpQrBusy(async () => {
+        const result = await importTotpFromBlob(file);
+        return applyTotpImportResult(result);
+      });
       return;
     }
 
     const pastedText = clipboardData.getData('text');
-    if (pastedText && /^\s*otpauth(?:-migration)?:\/\//i.test(pastedText)) {
+    if (isValidTotpText(pastedText)) {
       e.preventDefault();
-      await applyDecodedTotpSecret(extractTotpSecret(pastedText));
+      applyTotpImportResult(importTotpFromText(pastedText), { isTextPaste: true });
     }
   });
 }
@@ -1450,85 +1501,30 @@ modalGenPasswordBtn.addEventListener('click', () => {
   updateModalStrength(generated);
 });
 
-toggleModalPasswordEye.addEventListener('click', () => {
-  const isPass = itemPassword.type === 'password';
-  itemPassword.type = isPass ? 'text' : 'password';
-  modalEyeOpen.style.display = isPass ? 'none' : 'block';
-  modalEyeClosed.style.display = isPass ? 'block' : 'none';
-});
-
 itemPassword.addEventListener('input', (e) => {
   updateModalStrength(e.target.value);
 });
 
+const TIER_COLORS = {
+  strong: 'var(--strong)',
+  medium: 'var(--medium)',
+  weak: 'var(--weak)'
+};
+
 function updateModalStrength(pwd) {
-  if (!pwd) {
+  const details = analyzePasswordDetails(pwd);
+  if (!details) {
     modalStrengthMeter.textContent = 'Strength: —';
     modalStrengthMeter.style.color = 'var(--text-dim)';
     return;
   }
-  const score = evaluatePasswordScore(pwd);
-  if (score >= 11) {
-    modalStrengthMeter.textContent = 'Strength: Strong';
-    modalStrengthMeter.style.color = 'var(--strong)';
-  } else if (score >= 6) {
-    modalStrengthMeter.textContent = 'Strength: Medium';
-    modalStrengthMeter.style.color = 'var(--medium)';
-  } else {
-    modalStrengthMeter.textContent = 'Strength: Weak';
-    modalStrengthMeter.style.color = 'var(--weak)';
-  }
+  modalStrengthMeter.textContent = `Strength: ${details.label}`;
+  modalStrengthMeter.style.color = TIER_COLORS[details.tier] || 'var(--weak)';
 }
 
 // -------------------------------------------------------------
 // 7. PASSWORD ANALYZER & CONFIGURABLE GENERATOR
 // -------------------------------------------------------------
-function generateConfigurablePassword({
-  length = 20,
-  upper = true,
-  lower = true,
-  digits = true,
-  symbols = true,
-  avoidAmbiguous = false
-} = {}) {
-  let upperChars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  let lowerChars = 'abcdefghijklmnopqrstuvwxyz';
-  let digitChars = '0123456789';
-  let symbolChars = '!@#$%^&*()_+-=[]{}|;:,.<>?';
-
-  if (avoidAmbiguous) {
-    upperChars = upperChars.replace(/[IO]/g, '');
-    lowerChars = lowerChars.replace(/[lo]/g, '');
-    digitChars = digitChars.replace(/[01]/g, '');
-  }
-
-  const pools = [];
-  if (upper) pools.push(upperChars);
-  if (lower) pools.push(lowerChars);
-  if (digits) pools.push(digitChars);
-  if (symbols) pools.push(symbolChars);
-  if (pools.length === 0) pools.push(lowerChars, digitChars);
-
-  const charset = pools.join('');
-  const safeLength = Math.max(8, Math.min(64, Number.isFinite(length) ? Math.floor(length) : 20));
-  const randomIndex = maxExclusive => {
-    const limit = Math.floor(0x100000000 / maxExclusive) * maxExclusive;
-    const value = new Uint32Array(1);
-    do {
-      window.crypto.getRandomValues(value);
-    } while (value[0] >= limit);
-    return value[0] % maxExclusive;
-  };
-
-  const resultChars = pools.slice(0, safeLength).map(pool => pool[randomIndex(pool.length)]);
-  while (resultChars.length < safeLength) resultChars.push(charset[randomIndex(charset.length)]);
-  for (let i = resultChars.length - 1; i > 0; i--) {
-    const j = randomIndex(i + 1);
-    [resultChars[i], resultChars[j]] = [resultChars[j], resultChars[i]];
-  }
-  return resultChars.join('');
-}
-
 if (analyzerToggleOptionsBtn) {
   analyzerToggleOptionsBtn.addEventListener('click', () => {
     const isHidden = analyzerGenOptions.style.display === 'none';
@@ -1543,7 +1539,8 @@ if (analyzerGenLength) {
 }
 
 function analyzePassword(pwd) {
-  if (!pwd) {
+  const details = analyzePasswordDetails(pwd);
+  if (!details) {
     strengthSection.style.display = 'none';
     commonBanner.style.display = 'none';
     adviceBanner.style.display = 'none';
@@ -1562,35 +1559,17 @@ function analyzePassword(pwd) {
   breachBtn.disabled = false;
   strengthSection.style.display = 'block';
 
-  const entropy = calculateShannonEntropy(pwd);
-  const score = evaluatePasswordScore(pwd);
-  statScore.textContent = `${score}/15 (${entropy.toFixed(1)} bits)`;
-  statCrack.textContent = estimateCrackTime(pwd);
+  statScore.textContent = `${details.score}/15 (${details.entropy.toFixed(1)} bits)`;
+  statCrack.textContent = details.crackTime;
+  strengthPct.textContent = `${details.pct}%`;
+  strengthFill.style.width = `${details.pct}%`;
 
-  const pct = Math.round((score / 15) * 100);
-  strengthPct.textContent = `${pct}%`;
-  strengthFill.style.width = `${pct}%`;
-
-  const commonList = [
-    'password', '123456', '12345678', 'qwerty', 'admin', 'welcome', 'letmein',
-    'football', 'monkey', 'iloveyou', 'starwars', 'dragon', 'login', 'princess'
-  ];
-  const isCommon = commonList.includes(pwd.toLowerCase()) || /^(.)\1+$/.test(pwd);
-  commonBanner.style.display = isCommon ? 'flex' : 'none';
-
-  // Advice
-  const advice = [];
-  if (pwd.length < 12) advice.push('Increase length to at least 14–16 characters.');
-  if (!/[A-Z]/.test(pwd)) advice.push('Add uppercase letters (A–Z).');
-  if (!/[a-z]/.test(pwd)) advice.push('Add lowercase letters (a–z).');
-  if (!/[0-9]/.test(pwd)) advice.push('Include numerical digits (0–9).');
-  if (!/[^a-zA-Z0-9]/.test(pwd)) advice.push('Add special symbols (!@#$%^&*).');
-
-  if (isCommon) {
+  commonBanner.style.display = details.isCommon ? 'flex' : 'none';
+  if (details.isCommon) {
     adviceBanner.style.display = 'none';
     allGoodBanner.style.display = 'none';
-  } else if (advice.length > 0) {
-    adviceList.innerHTML = advice.map(a => `<li>${a}</li>`).join('');
+  } else if (details.advice.length > 0) {
+    adviceList.innerHTML = details.advice.map(a => `<li>${escapeHtml(a)}</li>`).join('');
     adviceBanner.style.display = 'flex';
     allGoodBanner.style.display = 'none';
   } else {
@@ -1598,35 +1577,21 @@ function analyzePassword(pwd) {
     allGoodBanner.style.display = 'flex';
   }
 
-  // Label & colors
-  const entropyLabel = `${entropy.toFixed(1)} bits entropy`;
-  if (score >= 11 && !isCommon) {
-    strengthTag.textContent = 'Strong';
-    strengthTag.style.color = 'var(--strong)';
-    strengthFill.style.backgroundColor = 'var(--strong)';
-    confidenceBadge.textContent = `High Security (${entropyLabel})`;
-  } else if (score >= 6 && !isCommon) {
-    strengthTag.textContent = 'Medium';
-    strengthTag.style.color = 'var(--medium)';
-    strengthFill.style.backgroundColor = 'var(--medium)';
-    confidenceBadge.textContent = `Moderate (${entropyLabel})`;
-  } else {
-    strengthTag.textContent = 'Weak';
-    strengthTag.style.color = 'var(--weak)';
-    strengthFill.style.backgroundColor = 'var(--weak)';
-    confidenceBadge.textContent = `High Risk (${entropyLabel})`;
-  }
+  const entropyLabel = `${details.entropy.toFixed(1)} bits entropy`;
+  const color = TIER_COLORS[details.tier] || 'var(--weak)';
+  const confidencePrefix = details.tier === 'strong'
+    ? 'High Security'
+    : details.tier === 'medium'
+      ? 'Moderate'
+      : 'High Risk';
+  strengthTag.textContent = details.label;
+  strengthTag.style.color = color;
+  strengthFill.style.backgroundColor = color;
+  confidenceBadge.textContent = `${confidencePrefix} (${entropyLabel})`;
 }
 
 analyzerPasswordInput.addEventListener('input', (e) => {
   analyzePassword(e.target.value);
-});
-
-toggleAnalyzerEye.addEventListener('click', () => {
-  const isPass = analyzerPasswordInput.type === 'password';
-  analyzerPasswordInput.type = isPass ? 'text' : 'password';
-  analyzerEyeOpen.style.display = isPass ? 'none' : 'block';
-  analyzerEyeClosed.style.display = isPass ? 'block' : 'none';
 });
 
 analyzerGenBtn.addEventListener('click', () => {
@@ -1647,7 +1612,8 @@ analyzerGenBtn.addEventListener('click', () => {
 analyzerCopyBtn.addEventListener('click', async () => {
   const pwd = analyzerPasswordInput.value;
   if (!pwd) return;
-  await copySensitiveWithTracker(pwd, 'Copied to clipboard! (Auto-clears in 30s)');
+  const copied = await copyTextWithFeedback(pwd, true, 'Copied to clipboard! (Auto-clears in 30s)');
+  if (!copied) return;
   analyzerCopyIcon.style.display = 'none';
   analyzerCheckIcon.style.display = 'block';
   setTimeout(() => {
@@ -1690,15 +1656,7 @@ breachBtn.addEventListener('click', async () => {
     if (!response.ok) throw new Error(`Breach service returned HTTP ${response.status}.`);
     const text = await response.text();
 
-    const lines = text.split('\n');
-    let matchCount = 0;
-    for (const line of lines) {
-      const [hashPart, count] = line.trim().split(':');
-      if (hashPart === suffix) {
-        matchCount = parseInt(count, 10);
-        break;
-      }
-    }
+    const matchCount = parseHibpRangeResponse(text, suffix);
 
     if (matchCount > 0) {
       breachDangerText.textContent = `Warning: This password was exposed in ${matchCount.toLocaleString()} known data breaches. Do not use it for any sensitive account.`;
@@ -1720,9 +1678,18 @@ breachBtn.addEventListener('click', async () => {
 if (autoLockSelect) {
   autoLockSelect.addEventListener('change', async () => {
     const mins = parseInt(autoLockSelect.value, 10);
-    state.autoLockMinutes = isNaN(mins) ? 15 : mins;
-    const result = await window.securePassAPI.setAutoLock(state.autoLockMinutes);
-    if (result.error) { showToast(result.error); return; }
+    if (!AUTO_LOCK_VALUES.includes(mins)) {
+      autoLockSelect.value = String(state.autoLockMinutes);
+      showToast('Invalid auto-lock interval.');
+      return;
+    }
+    const result = await window.securePassAPI.setAutoLock(mins);
+    if (result && result.error) {
+      autoLockSelect.value = String(state.autoLockMinutes);
+      showToast(result.error);
+      return;
+    }
+    state.autoLockMinutes = mins;
     showToast(state.autoLockMinutes === 0 ? 'Auto-lock disabled.' : `Auto-lock set to ${state.autoLockMinutes} minute${state.autoLockMinutes > 1 ? 's' : ''}.`);
   });
 }
@@ -1734,13 +1701,7 @@ exportEncryptedBtn.addEventListener('click', async () => {
     return;
   }
   if (res.backup) {
-    const blob = new Blob([res.backup], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `securepass-backup-${new Date().toISOString().split('T')[0]}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadJsonFile(`securepass-backup-${new Date().toISOString().split('T')[0]}.json`, res.backup);
     showToast('Encrypted vault backup exported.');
   }
 });
@@ -1758,13 +1719,7 @@ if (exportPlaintextBtn) {
       return;
     }
     if (res.backup) {
-      const blob = new Blob([res.backup], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `securepass-plaintext-backup-${new Date().toISOString().split('T')[0]}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadJsonFile(`securepass-plaintext-backup-${new Date().toISOString().split('T')[0]}.json`, res.backup);
       showToast('Plaintext backup exported.');
     }
   });
@@ -1815,16 +1770,6 @@ function showBackupImportError(msg) {
 
 if (closeBackupImportModalBtn) closeBackupImportModalBtn.addEventListener('click', closeBackupImportModal);
 if (cancelBackupImportBtn) cancelBackupImportBtn.addEventListener('click', closeBackupImportModal);
-
-if (toggleBackupPasswordEye) {
-  toggleBackupPasswordEye.addEventListener('click', () => {
-    if (!backupPasswordInput) return;
-    const isPass = backupPasswordInput.type === 'password';
-    backupPasswordInput.type = isPass ? 'text' : 'password';
-    if (backupEyeOpen) backupEyeOpen.style.display = isPass ? 'none' : 'block';
-    if (backupEyeClosed) backupEyeClosed.style.display = isPass ? 'block' : 'none';
-  });
-}
 
 if (backupImportForm) {
   backupImportForm.addEventListener('submit', async (e) => {
@@ -1884,19 +1829,16 @@ if (backupFileInput) {
     reader.onload = async (event) => {
       try {
         const content = event.target.result;
-        const parsed = JSON.parse(content);
-
-        const isEncrypted = Boolean(parsed && parsed.salt && parsed.iv && parsed.tag && parsed.data);
-        const isPlaintext = Boolean(parsed && Array.isArray(parsed.items));
-
-        if (!isEncrypted && !isPlaintext) {
+        const { kind } = classifyBackupPayload(content);
+        if (kind === 'invalid-json') {
+          showToast('Invalid backup JSON file.');
+          return;
+        }
+        if (kind === 'invalid') {
           showToast('Invalid backup file: format not recognized.');
           return;
         }
-
-        openBackupImportModal(content, isEncrypted);
-      } catch (err) {
-        showToast('Invalid backup JSON file.');
+        openBackupImportModal(content, kind === 'encrypted');
       } finally {
         backupFileInput.value = '';
       }
@@ -1939,6 +1881,28 @@ if (changePasswordForm) {
   });
 }
 
+// Shared Category Icon & File Download Helpers
+const CATEGORY_ICON_PATHS = {
+  'Logins': '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  'Cards': '<rect x="1" y="4" width="22" height="16" rx="2" ry="2"/><line x1="1" y1="10" x2="23" y2="10"/>',
+  'Secure Notes': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>'
+};
+
+function getCategoryIconSvg(category, size = 18) {
+  const paths = CATEGORY_ICON_PATHS[category] || CATEGORY_ICON_PATHS['Logins'];
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">${paths}</svg>`;
+}
+
+function downloadJsonFile(filename, content) {
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 // Helper: Escape HTML
 function escapeHtml(str) {
   if (str === null || str === undefined) return '';
@@ -1947,21 +1911,6 @@ function escapeHtml(str) {
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#039;');
-}
-
-function getSafeExternalUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.toString() : null;
-  } catch (_error) {
-    return null;
-  }
-}
-
-function getSafeAutofillUrl(value) {
-  const url = getSafeExternalUrl(value);
-  return url && new URL(url).protocol === 'https:' ? url : null;
 }
 
 // Start application

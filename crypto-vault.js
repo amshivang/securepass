@@ -11,8 +11,9 @@
  */
 
 const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
+const { writeAtomicFile } = require('./atomic-file');
+const { MAX_TOTP_SECRET_LENGTH } = require('./renderer/shared-rules');
 
 const PBKDF2_ITERATIONS = 600000;
 const LEGACY_PBKDF2_ITERATIONS = 100000;
@@ -29,7 +30,7 @@ const MAX_ITEM_FIELD_LENGTHS = {
   password: 4096,
   url: 2048,
   notes: 10000,
-  totpSecret: 512
+  totpSecret: MAX_TOTP_SECRET_LENGTH
 };
 const ITEM_CATEGORIES = new Set(['Logins', 'Cards', 'Secure Notes']);
 const DEFAULT_CATEGORIES = ['All', 'Logins', 'Cards', 'Secure Notes'];
@@ -168,36 +169,28 @@ function normalizeVaultData(data) {
   };
 }
 
-function writeAtomicFile(filePath, contents) {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+function parseEnvelopeCryptoFields(envelope) {
+  validateEnvelope(envelope);
+  const salt = decodeHexField(envelope.salt, SALT_LENGTH, 'salt');
+  const iv = decodeHexField(envelope.iv, IV_LENGTH, 'iv');
+  const tag = decodeHexField(envelope.tag, AUTH_TAG_LENGTH, 'authentication tag');
+  if (typeof envelope.data !== 'string' || envelope.data.length % 2 !== 0 ||
+      (envelope.data.length > 0 && !/^[0-9a-f]+$/i.test(envelope.data))) {
+    throw new Error('Invalid vault file format: malformed ciphertext.');
+  }
+  const ciphertext = Buffer.from(envelope.data, 'hex');
+  const iterations = getIterationCount(envelope.iterations, true);
+  return { salt, iv, tag, ciphertext, iterations };
+}
 
-  const tmpFile = `${filePath}.tmp`;
-  let fileHandle;
+function decryptEnvelopeJson(key, iv, tag, ciphertext) {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   try {
-    if (fs.existsSync(tmpFile)) {
-      const temporaryStat = fs.lstatSync(tmpFile);
-      if (!temporaryStat.isFile()) throw new Error('Unsafe vault temporary file.');
-      fs.unlinkSync(tmpFile);
-    }
-    // Exclusive creation prevents following an existing temporary-file symlink.
-    fileHandle = fs.openSync(tmpFile, 'wx', 0o600);
-    fs.writeFileSync(fileHandle, contents, 'utf8');
-    fs.fsyncSync(fileHandle);
-    fs.closeSync(fileHandle);
-    fileHandle = null;
-    fs.renameSync(tmpFile, filePath);
-    // Tighten permissions for existing vaults as well as newly created ones.
-    fs.chmodSync(filePath, 0o600);
-  } catch (error) {
-    const created = fileHandle !== undefined;
-    if (fileHandle !== undefined && fileHandle !== null) fs.closeSync(fileHandle);
-    try {
-      if (created && fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch (_cleanupError) {
-      // Preserve the original write error.
-    }
-    throw error;
+    return JSON.parse(decrypted.toString('utf8'));
+  } finally {
+    scrubBuffer(decrypted);
   }
 }
 
@@ -299,25 +292,6 @@ class CryptoVault {
   }
 
   /**
-   * Non-blocking PBKDF2 key derivation using worker thread pool
-   */
-  _deriveKeyAsync(masterPassword, salt, iterations = this.kdfIterations) {
-    return new Promise((resolve, reject) => {
-      crypto.pbkdf2(
-        masterPassword,
-        salt,
-        iterations,
-        KEY_LENGTH,
-        'sha256',
-        (err, derivedKey) => {
-          if (err) reject(err);
-          else resolve(derivedKey);
-        }
-      );
-    });
-  }
-
-  /**
    * Initialize a brand new vault with a master password
    */
   initialize(masterPassword) {
@@ -373,22 +347,9 @@ class CryptoVault {
       throw new Error('Corrupted vault file format.');
     }
 
-    let salt;
-    let iv;
-    let tag;
-    let ciphertext;
-    let iterations;
+    let parsedEnvelope;
     try {
-      validateEnvelope(envelope);
-      salt = decodeHexField(envelope.salt, SALT_LENGTH, 'salt');
-      iv = decodeHexField(envelope.iv, IV_LENGTH, 'iv');
-      tag = decodeHexField(envelope.tag, AUTH_TAG_LENGTH, 'authentication tag');
-      if (typeof envelope.data !== 'string' || envelope.data.length % 2 !== 0 ||
-          (envelope.data.length > 0 && !/^[0-9a-f]+$/i.test(envelope.data))) {
-        throw new Error('Invalid vault file format: malformed ciphertext.');
-      }
-      ciphertext = Buffer.from(envelope.data, 'hex');
-      iterations = getIterationCount(envelope.iterations, true);
+      parsedEnvelope = parseEnvelopeCryptoFields(envelope);
     } catch (error) {
       if (error.message === 'Invalid vault file format.') {
         throw error;
@@ -396,18 +357,11 @@ class CryptoVault {
       throw new Error('Corrupted vault file format.');
     }
 
+    const { salt, iv, tag, ciphertext, iterations } = parsedEnvelope;
     const key = this._deriveKey(masterPassword, salt, iterations);
 
-    let decrypted;
     try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      decrypted = Buffer.concat([
-        decipher.update(ciphertext),
-        decipher.final()
-      ]);
-
-      const parsedData = JSON.parse(decrypted.toString('utf8'));
+      const parsedData = decryptEnvelopeJson(key, iv, tag, ciphertext);
       const normalizedData = normalizeVaultData(parsedData);
 
       this.salt = salt;
@@ -421,8 +375,6 @@ class CryptoVault {
       // GCM authentication failed -> wrong password or tampered ciphertext
       scrubBuffer(key);
       throw new Error('Invalid master password or vault has been corrupted.');
-    } finally {
-      scrubBuffer(decrypted);
     }
   }
 
@@ -636,10 +588,6 @@ class CryptoVault {
     return JSON.stringify(this.unlockedData, null, 2);
   }
 
-  exportBackup() {
-    return this.exportEncryptedBackup();
-  }
-
   importEncryptedBackup(backupEnvelopeString, masterPassword, mergeMode = 'merge') {
     validateMasterPassword(masterPassword, 'Backup master password');
     this._validateMergeMode(mergeMode);
@@ -657,42 +605,21 @@ class CryptoVault {
       throw new Error('Invalid encrypted backup envelope: missing required crypto fields (salt, iv, tag, data).');
     }
 
-    let salt;
-    let iv;
-    let tag;
-    let ciphertext;
-    let iterations;
+    let parsedEnvelope;
     try {
-      validateEnvelope(envelope);
-      salt = decodeHexField(envelope.salt, SALT_LENGTH, 'salt');
-      iv = decodeHexField(envelope.iv, IV_LENGTH, 'iv');
-      tag = decodeHexField(envelope.tag, AUTH_TAG_LENGTH, 'authentication tag');
-      if (typeof envelope.data !== 'string' || envelope.data.length % 2 !== 0 ||
-          (envelope.data.length > 0 && !/^[0-9a-f]+$/i.test(envelope.data))) {
-        throw new Error('malformed ciphertext');
-      }
-      ciphertext = Buffer.from(envelope.data, 'hex');
-      iterations = getIterationCount(envelope.iterations, true);
+      parsedEnvelope = parseEnvelopeCryptoFields(envelope);
     } catch (_error) {
       throw new Error('Invalid encrypted backup envelope: malformed cryptographic parameters.');
     }
 
+    const { salt, iv, tag, ciphertext, iterations } = parsedEnvelope;
     const key = this._deriveKey(masterPassword, salt, iterations);
     let decryptedData;
-    let decrypted;
     try {
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      decrypted = Buffer.concat([
-        decipher.update(ciphertext),
-        decipher.final()
-      ]);
-      decryptedData = JSON.parse(decrypted.toString('utf8'));
+      decryptedData = decryptEnvelopeJson(key, iv, tag, ciphertext);
     } catch (err) {
       scrubBuffer(key);
       throw new Error('Invalid master password for encrypted backup or backup file is corrupted.');
-    } finally {
-      scrubBuffer(decrypted);
     }
 
     if (!decryptedData || !Array.isArray(decryptedData.items)) {

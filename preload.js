@@ -11,7 +11,6 @@ contextBridge.exposeInMainWorld('securePassAPI', {
   vaultAddItem: (item) => ipcRenderer.invoke('vault:add-item', item),
   vaultUpdateItem: (id, item) => ipcRenderer.invoke('vault:update-item', id, item),
   vaultDeleteItem: (id) => ipcRenderer.invoke('vault:delete-item', id),
-  vaultExportBackup: () => ipcRenderer.invoke('vault:export-encrypted-backup'),
   vaultExportEncryptedBackup: () => ipcRenderer.invoke('vault:export-encrypted-backup'),
   vaultExportPlaintextBackup: () => ipcRenderer.invoke('vault:export-plaintext-backup'),
   vaultImportBackup: (jsonString, mergeMode) => ipcRenderer.invoke('vault:import-backup', jsonString, mergeMode),
@@ -23,10 +22,16 @@ contextBridge.exposeInMainWorld('securePassAPI', {
   getAutoLock: () => ipcRenderer.invoke('app:get-auto-lock'),
   setAutoLock: (minutes) => ipcRenderer.invoke('app:set-auto-lock', minutes),
   copyToClipboard: (text, isSensitive = false) => ipcRenderer.invoke('app:copy-clipboard', text, isSensitive),
+  notifyActivity: () => ipcRenderer.send('app:activity'),
   windowAction: (action) => ipcRenderer.send('app:window-action', action),
   onVaultLocked: (callback) => {
     const listener = (_event, reason) => callback(reason);
     ipcRenderer.on('vault:locked', listener);
     return () => ipcRenderer.removeListener('vault:locked', listener);
+  },
+  onClipboardState: (callback) => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('clipboard:state', listener);
+    return () => ipcRenderer.removeListener('clipboard:state', listener);
   }
 });

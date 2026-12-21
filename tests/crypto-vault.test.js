@@ -240,9 +240,6 @@ try {
   assert.strictEqual(encryptedBackup.includes('Secret Service'), false, 'Encrypted backup must NOT contain plaintext title');
   assert.strictEqual(encryptedBackup.includes('agent007'), false, 'Encrypted backup must NOT contain plaintext username');
 
-  // exportBackup() alias also returns encrypted envelope
-  assert.strictEqual(saltVault.exportBackup(), encryptedBackup, 'exportBackup() should return encrypted envelope');
-
   // exportPlaintextBackup() returns plaintext JSON containing items
   const plaintextBackup = saltVault.exportPlaintextBackup();
   assert.strictEqual(typeof plaintextBackup, 'string');
@@ -551,40 +548,6 @@ try {
   assert.strictEqual(freshItems[0].notes, 'PIN: 9876, Security Q: Fluffy');
   assert.strictEqual(freshItems[0].totpSecret, 'JBSWY3DPEHPK3PXP');
   scrubVault.reset();
-
-  // 9. Asynchronous PBKDF2 key derivation (_deriveKeyAsync)
-  const dummyVault = new CryptoVault(TEST_VAULT);
-  const testSalt = crypto.randomBytes(16);
-  const testPassword = 'AsyncPasswordVerification!2026';
-
-  const syncKey = dummyVault._deriveKey(testPassword, testSalt);
-  const asyncKey = await dummyVault._deriveKeyAsync(testPassword, testSalt);
-
-  assert.ok(Buffer.isBuffer(asyncKey), '_deriveKeyAsync must return a Buffer');
-  assert.strictEqual(asyncKey.length, 32, '_deriveKeyAsync must return 32 bytes (256-bit key)');
-  assert.strictEqual(
-    Buffer.compare(syncKey, asyncKey),
-    0,
-    '_deriveKeyAsync must produce the exact same key buffer as synchronous _deriveKey'
-  );
-
-  // Test with another salt and password pair to verify consistency
-  const testSalt2 = crypto.randomBytes(16);
-  const testPassword2 = 'AnotherAsyncKey@9988';
-  const syncKey2 = dummyVault._deriveKey(testPassword2, testSalt2);
-  const asyncKey2 = await dummyVault._deriveKeyAsync(testPassword2, testSalt2);
-  assert.strictEqual(
-    Buffer.compare(syncKey2, asyncKey2),
-    0,
-    '_deriveKeyAsync must consistently match _deriveKey across different credentials'
-  );
-
-  // Test error rejection on invalid password argument
-  await assert.rejects(
-    () => dummyVault._deriveKeyAsync(null, testSalt),
-    /TypeError|ERR_INVALID_ARG_TYPE/,
-    '_deriveKeyAsync should reject if masterPassword is invalid'
-  );
 
   console.log('✓ All CryptoVault tests passed.');
 } finally {

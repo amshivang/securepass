@@ -1,22 +1,23 @@
 const { BrowserWindow, WebContentsView, ipcMain, shell } = require('electron');
 const crypto = require('crypto');
 const path = require('path');
-const { pathToFileURL } = require('url');
 const { getSafeWebUrl, buildAutofillScript } = require('./autofill');
+const { isTrustedFrame } = require('./security-utils');
 
 const TOOLBAR_HEIGHT = 116;
 const TOOLBAR_FILE = path.join(__dirname, 'renderer', 'login.html');
 
 class LoginBrowser {
-  constructor(getItem) {
+  constructor(getItem, onActivity = () => {}) {
     this.getItem = getItem;
+    this.onActivity = onActivity;
     this.windows = new Map();
     ipcMain.handle('login:action', async (event, action) => {
       const record = this.windows.get(event.sender.id);
-      if (!record || event.senderFrame !== record.window.webContents.mainFrame ||
-          event.senderFrame.url !== pathToFileURL(TOOLBAR_FILE).href) return { error: 'Untrusted login window.' };
+      if (!record || !isTrustedFrame(event, record.window, TOOLBAR_FILE)) return { error: 'Untrusted login window.' };
       try {
         if (action === 'state') return this.getState(record);
+        this.onActivity();
         if (action === 'fill') return await this.fill(record);
         if (action === 'reload') {
           if (record.page.isDestroyed()) return { error: 'Login window is closed.' };
@@ -124,6 +125,7 @@ class LoginBrowser {
     };
     page.on('will-navigate', guardNavigation);
     page.on('will-redirect', guardNavigation);
+    page.on('before-input-event', () => this.onActivity());
     page.setWindowOpenHandler(() => ({ action: 'deny' }));
     page.on('will-attach-webview', event => event.preventDefault());
     page.on('did-start-navigation', (_event, _url, _inPlace, mainFrame) => {

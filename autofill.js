@@ -1,14 +1,5 @@
-/** Shared URL validation and a self-contained, origin-bound form filler. */
-function getSafeWebUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  try {
-    const url = new URL(value);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
-    return url.toString();
-  } catch (_error) {
-    return null;
-  }
-}
+/** Shared URL validation re-export and a self-contained, origin-bound form filler. */
+const { getSafeWebUrl } = require('./renderer/shared-rules');
 
 // Executed in an isolated world in the remote page. Keep dependencies inside
 // this function; credentials never become window properties or URL parameters.

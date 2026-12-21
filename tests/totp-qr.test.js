@@ -1,7 +1,11 @@
 const assert = require('assert');
 const {
+  isValidTotpText,
+  importTotpFromText,
   extractTotpSecret,
-  decodeTotpSecretFromImageData
+  decodeTotpFromImageData,
+  decodeTotpSecretFromImageData,
+  importTotpFromBlob
 } = require('../renderer/totp-qr');
 
 console.log('Testing TOTP QR URI Parser & Image Decoder...');
@@ -75,5 +79,73 @@ assert.strictEqual(
   null,
   'Should return null for a blank non-QR image'
 );
+assert.deepStrictEqual(
+  decodeTotpFromImageData(blankRgba, blankWidth, blankHeight),
+  { ok: false, reason: 'no-qr' }
+);
 
-console.log('✓ All TOTP QR URI and decoder tests passed.');
+// 8. Structured failure reasons and otpauth detection
+assert.strictEqual(isValidTotpText('  otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP'), true);
+assert.strictEqual(isValidTotpText('otpauth-migration://offline?data=abc'), true);
+assert.strictEqual(isValidTotpText('https://example.com'), false);
+
+assert.deepStrictEqual(importTotpFromText(''), { ok: false, reason: 'empty' });
+assert.deepStrictEqual(
+  importTotpFromText('otpauth://hotp/Example?secret=JBSWY3DPEHPK3PXP&counter=1'),
+  { ok: false, reason: 'not-totp' }
+);
+assert.deepStrictEqual(
+  importTotpFromText('otpauth://totp/Example?issuer=Example'),
+  { ok: false, reason: 'missing-secret' }
+);
+assert.deepStrictEqual(
+  importTotpFromText('otpauth://totp/Example?secret=INVALID_1890!'),
+  { ok: false, reason: 'invalid-base32' }
+);
+assert.deepStrictEqual(
+  importTotpFromText('otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP'),
+  { ok: true, secret: 'JBSWY3DPEHPK3PXP' }
+);
+
+// 9. Multi-pass blob orchestration and bitmap cleanup
+(async () => {
+  assert.deepStrictEqual(await importTotpFromBlob(null), { ok: false, reason: 'empty' });
+  assert.deepStrictEqual(await importTotpFromBlob({ size: 0 }), { ok: false, reason: 'empty' });
+  assert.deepStrictEqual(await importTotpFromBlob({ size: 20 * 1024 * 1024 }), { ok: false, reason: 'oversized' });
+
+  let closed = false;
+  const seenPasses = [];
+  const resOk = await importTotpFromBlob(
+    { size: 128 },
+    {
+      decodeBitmap: async () => ({ width: 200, height: 200, close: () => { closed = true; } }),
+      decodePass: (_bitmap, pass) => {
+        seenPasses.push(pass);
+        if (pass.bgColor === '#000000') {
+          return { ok: true, secret: 'JBSWY3DPEHPK3PXP' };
+        }
+        return { ok: false, reason: 'no-qr' };
+      }
+    }
+  );
+  assert.deepStrictEqual(resOk, { ok: true, secret: 'JBSWY3DPEHPK3PXP' });
+  assert.strictEqual(closed, true, 'bitmap.close() must always run');
+  assert.strictEqual(seenPasses.length, 3, 'Small images should try white, upscaled white, then black quiet zone');
+  assert.strictEqual(seenPasses[1].targetMaxDim, 480);
+
+  let largeClosed = false;
+  const resLargeFail = await importTotpFromBlob(
+    { size: 256 },
+    {
+      decodeBitmap: async () => ({ width: 1000, height: 1000, close: () => { largeClosed = true; } }),
+      decodePass: () => ({ ok: false, reason: 'not-totp' })
+    }
+  );
+  assert.deepStrictEqual(resLargeFail, { ok: false, reason: 'not-totp' });
+  assert.strictEqual(largeClosed, true);
+
+  console.log('✓ All TOTP QR URI and decoder tests passed.');
+})().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

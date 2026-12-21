@@ -19,7 +19,7 @@
     <a href="https://nodejs.org"><img src="https://img.shields.io/badge/Node.js-22%2B-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js"/></a>
     <a href="#"><img src="https://img.shields.io/badge/Cryptography-AES--256--GCM-7C3AED?style=for-the-badge&logo=shield&logoColor=white" alt="Cryptography"/></a>
     <a href="#"><img src="https://img.shields.io/badge/Security-100%25%20Zero--Knowledge-059669?style=for-the-badge&logo=shield&logoColor=white" alt="Zero-Knowledge"/></a>
-    <a href="https://github.com/amshivang/securepass/releases/latest"><img src="https://img.shields.io/badge/Release-v1.3.0-0284C7?style=for-the-badge&logo=github&logoColor=white" alt="Release"/></a>
+    <a href="https://github.com/amshivang/securepass/releases/latest"><img src="https://img.shields.io/badge/Release-v1.4.0-0284C7?style=for-the-badge&logo=github&logoColor=white" alt="Release"/></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-EAB308?style=for-the-badge" alt="License: MIT"/></a>
   </p>
 
@@ -148,7 +148,7 @@ SecurePass adopts a decoupled **Two-Tier Desktop Architecture** utilizing Electr
 - **AES-256-GCM Authenticated Encryption:** Every write generates a cryptographically random 12-byte initialization vector (IV) and a 16-byte GCM authentication tag.
 - **600,000 PBKDF2 Rounds:** New vaults use 600,000 rounds of PBKDF2-HMAC-SHA256 (aligned with current OWASP recommendations). Legacy 100,000-iteration vaults are supported and automatically upgraded upon master password rotation.
 - **Master Password Zero-Knowledge:** The master password is never stored on disk, sent over a network, or cached in plaintext.
-- **Atomic Disk Writes:** Writes occur to a temporary sibling file (`vault.enc.tmp`) before atomic renaming (`fs.renameSync`), preventing corrupted vaults in the event of power cuts or system halts.
+- **Atomic Disk Writes:** Writes occur via `atomic-file.js` using exclusive temporary file creation (`wx`, `0o600`), `fsync`, symlink rejection, and atomic renaming (`fs.renameSync`), preventing corrupted vaults in the event of power cuts or system halts.
 - **Encrypted & Plaintext Backups:** Export full encrypted JSON backups for external drive storage, or export plaintext backups with security warnings. Import supports both **Merge** (preserving existing IDs) and **Replace** modes.
 
 ### 2. Credential Management & Custom Fields
@@ -179,7 +179,7 @@ SecurePass adopts a decoupled **Two-Tier Desktop Architecture** utilizing Electr
 
 ### 6. Session & Clipboard Security
 - **PowerMonitor Integration:** Automatically locks the vault when Windows enters the lock screen (`Win+L`) or the machine suspends/sleeps.
-- **Inactivity Auto-Lock:** Configurable timer (1 min, 5 min, 15 min default, 30 min, 1 hr, or Never).
+- **Inactivity Auto-Lock:** Configurable timer (1 min, 5 min, 15 min default, 30 min, 1 hr, or Never) enforcing both app-level inactivity and OS idle time.
 - **Sensitive Clipboard Auto-Clear:** Clears passwords from the Windows clipboard after 30 seconds.
 - **Exit & Lock Flush:** Automatically wipes the clipboard if it contains sensitive copied credentials upon app exit or vault lock.
 
@@ -296,8 +296,13 @@ When changing the master password:
 
 ```text
 securepass/
+├── atomic-file.js          # Exclusive temp-file write + fsync + atomic rename helper
+├── security-utils.js       # Shared trusted-frame IPC sender verification helper
+├── auto-lock.js            # App-level & OS-idle inactivity auto-lock controller
+├── clipboard-manager.js    # Sensitive 30s clipboard wipe state & local image reader
+├── ipc-handlers.js         # Centralized trusted-sender IPC handler registration
 ├── crypto-vault.js         # Core zero-knowledge cryptographic vault, TOTP engine & backups
-├── main.js                 # Electron main process, lifecycle, IPC handlers, PowerMonitor
+├── main.js                 # Electron main process composition root & lifecycle
 ├── preload.js              # Sandboxed ContextBridge API (window.securePassAPI)
 ├── autofill.js             # HTTPS URL validation & isolated form-filling automation
 ├── login-browser.js        # Protected Open & Fill login browser controller
@@ -306,19 +311,22 @@ securepass/
 │   ├── index.html          # Main application user interface
 │   ├── renderer.js         # UI controller, state management, search, and interactions
 │   ├── style.css           # Pure-black UI stylesheet, responsive modal layouts, scrollbars
-│   ├── analyzer-engine.js  # Shannon entropy, crack time, scoring mathematical engine
+│   ├── shared-rules.js     # Shared UMD constants, URL safety & backup classification rules
+│   ├── analyzer-engine.js  # Entropy, scoring, generator, dashboard & HIBP parser engine
 │   ├── totp-qr.js          # Offline 2FA QR canvas decoder & otpauth:// secret extractor
 │   ├── login.html          # Open & Fill floating toolbar UI
 │   ├── login.js            # Open & Fill toolbar controller
 │   └── login.css           # Open & Fill toolbar styles
 ├── tests/
-│   ├── crypto-vault.test.js # Core vault cryptography, CRUD, and backup unit tests
-│   ├── hardening.test.js    # Vault hardening, iteration migration, and memory tests
-│   ├── analyzer.test.js     # Shannon entropy and brute-force crack time tests
-│   ├── totp.test.js         # RFC 6238 standard test vectors and Base32 decoding tests
-│   ├── totp-qr.test.js      # Offline QR URI parsing and invalid image decoder tests
-│   ├── autofill-unit.test.js # Autofill DOM helper & URL safety unit tests
-│   └── autofill.test.js     # Electron headless form-filling integration tests
+│   ├── crypto-vault.test.js      # Core vault cryptography, CRUD, and backup unit tests
+│   ├── hardening.test.js         # Vault hardening, iteration migration, and memory tests
+│   ├── analyzer.test.js          # Entropy, scoring, generator, dashboard & HIBP tests
+│   ├── totp.test.js              # RFC 6238 standard test vectors and Base32 decoding tests
+│   ├── totp-qr.test.js           # Offline QR URI parsing, failure reasons & decoder tests
+│   ├── auto-lock.test.js         # App-level and OS-idle auto-lock controller tests
+│   ├── ipc-and-clipboard.test.js # Atomic write, clipboard wipe & IPC gating tests
+│   ├── autofill-unit.test.js     # Autofill DOM helper & URL safety unit tests
+│   └── autofill.test.js          # Electron headless form-filling integration tests
 ├── package.json            # Scripts, build configurations, and metadata
 └── LICENSE                 # MIT License
 ```
@@ -361,17 +369,18 @@ npm test
 Expected test execution output:
 
 ```text
-> securepass-desktop@1.3.0 test
-> npm run check && node tests/crypto-vault.test.js && node tests/hardening.test.js && node tests/analyzer.test.js && node tests/totp.test.js && node tests/autofill-unit.test.js && node tests/totp-qr.test.js
+> securepass-desktop@1.4.0 test
+> npm run check && node tests/crypto-vault.test.js && node tests/hardening.test.js && node tests/analyzer.test.js && node tests/totp.test.js && node tests/autofill-unit.test.js && node tests/totp-qr.test.js && node tests/auto-lock.test.js && node tests/ipc-and-clipboard.test.js
 
-> securepass-desktop@1.3.0 check
-> node -c crypto-vault.js && node -c main.js && node -c preload.js && node -c autofill.js && node -c login-browser.js && node -c login-preload.js && node -c renderer/analyzer-engine.js && node -c renderer/totp-qr.js && node -c renderer/renderer.js && node -c renderer/login.js
+> securepass-desktop@1.4.0 check
+> node -c atomic-file.js && node -c security-utils.js && node -c crypto-vault.js && node -c auto-lock.js && node -c clipboard-manager.js && node -c ipc-handlers.js && node -c main.js && node -c preload.js && node -c autofill.js && node -c login-browser.js && node -c login-preload.js && node -c renderer/shared-rules.js && node -c renderer/analyzer-engine.js && node -c renderer/totp-qr.js && node -c renderer/renderer.js && node -c renderer/login.js
 
 ✓ All CryptoVault tests passed.
 ✓ All vault hardening tests passed.
 Testing calculateShannonEntropy...
 Testing evaluatePasswordScore...
 Testing estimateCrackTime...
+Testing analyzer helpers, generator, dashboard summary & HIBP...
 ✓ All Password Analyzer unit tests passed.
 Testing RFC 6238 TOTP Engine & Base32 Decoder...
   1. Testing RFC 6238 reference vectors...
@@ -382,6 +391,8 @@ Testing RFC 6238 TOTP Engine & Base32 Decoder...
 ✓ All autofill unit tests passed.
 Testing TOTP QR URI Parser & Image Decoder...
 ✓ All TOTP QR URI and decoder tests passed.
+✓ All AutoLockController tests passed.
+✓ All atomic-file, ClipboardManager, and IPC handler tests passed.
 ```
 
 To run the headless browser autofill integration tests on Linux:
@@ -406,7 +417,7 @@ Outputs unpacked binaries to `dist/win-unpacked/SecurePass.exe`.
 ```bash
 npm run dist:win
 ```
-Generates `dist/SecurePass-Setup-1.3.0.exe`.
+Generates `dist/SecurePass-Setup-1.4.0.exe`.
 
 ---
 
